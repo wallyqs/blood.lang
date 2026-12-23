@@ -602,6 +602,82 @@ priv fn qt_qualify<R: blood_core.Reads>(mut ctx: R, w: QtClosure, move diags: Ve
     diags
 }
 
+/// The definition a diagnostic's slot path names: its first hop through the checked member's own
+/// slots, each later hop through the signature the previous one published.
+priv fn qt_path_id<R: FrontReads>(mut ctx: R, names: QtBindings, slots: Vec<u32>, path: blood.SlotPath) -> Option<blood_core.DefId> fails { blood_core.ReadFault } {
+    if path.forwarded || path.slots.len() == 0 { return .None }
+    let row = slots.get_cloned(path.slots[0].to_u64()) ?? return .None
+    let at = as_id(names.pre_rows.get_cloned(row.to_u64()) ?? return .None)
+    for i in 1..path.slots.len() {
+        let shell = FrontReads.signature(mut ctx, at)? ?? return .None
+        let .Some(.Some(next)) = shell.row.edges.get_cloned(path.slots[i].to_u64()) else { return .None }
+        at = as_id(next)
+    }
+    .Some(at)
+}
+
+/// The nominal a missed member was asked of: the type argument of a dot call or a qualified call,
+/// or the owner an enum's miss spells, when the checked member's own table names it.
+priv fn qt_miss_owner<R: FrontReads>(mut ctx: R, names: QtBindings, slots: Vec<u32>, diag: blood.Diag) -> Option<blood_core.DefId> fails { blood_core.ReadFault } {
+    if blood.unknown_field_is_variant(diag) {
+        let .Some(.Word { text: owner }) = diag.args.get_cloned(2) else { return .None }
+        for i in 0..names.row_names.len() {
+            if names.row_names[i] is .Some(name) && display_name(name) == owner { return .Some(as_id(names.pre_rows[i])) }
+        }
+        return .None
+    }
+    if !(diag.code is .DotCall || diag.code is .TraitImpl) { return .None }
+    let .Some(.Ty { ty }) = diag.args.get_cloned(1) else { return .None }
+    let .Some(.Named { slot, .. }) = ty.types.nodes.get_cloned(blood.Ordinal.index(ty.root)) else { return .None }
+    qt_path_id(mut ctx, names, slots, slot)?
+}
+
+/// The function another file asks for as `owner.member` and may not call: `pkg` binds the name, and
+/// `owner`'s method index does not list it. Ingest lists every companion there unless it or its type
+/// is `priv`, so the pair settles visibility without reading another member's form. A dot call
+/// (`dotted`) also needs a receiver, or publishing the function would not repair it.
+priv fn qt_hidden_companion<R: blood_core.Reads + FrontReads>(mut ctx: R, pkg: str, owner: blood_core.DefId, member: str, dotted: bool) -> Option<str> fails { blood_core.ReadFault } {
+    let name = qt_read_name(mut ctx, owner)? ?? return .None
+    if name.pkg != pkg { return .None }
+    // A companion binds beside its owner's label, or in a namespace spelled like its owner.
+    let found: Option<Vec<u8>> = .None
+    for spelling in [blood.store_v2.named(pkg, name.ns, "${name.label}.$member"), blood.store_v2.named(pkg, display_name(name), member)] {
+        found = qt_input(mut ctx, blood.store_v2.candidate(spelling))?
+        if found is .Some(_) { break }
+    }
+    let id = decode_answer<blood_core.DefId>(found ?? return .None)?
+    let own = FrontReads.signature(mut ctx, owner)? ?? return .None
+    let head = ImplHead.declaration(own.row.sig.node) ?? return .None
+    if qt_candidates(mut ctx, qt_method_key(mut ctx, member, head))?.contains(id) { return .None }
+    let callee = FrontReads.signature(mut ctx, id)? ?? return .None
+    let .Fn { params, .. } = callee.row.sig.node else { return .None }
+    if dotted {
+        if params.len() == 0 { return .None }
+        let .Some(.Named { slot, .. }) = callee.row.sig.types.nodes.get_cloned(blood.Ordinal.index(params[0].ty)) else { return .None }
+        if slot.forwarded || slot.slots.len() != 1 { return .None }
+        let .Some(.Some(lin)) = callee.row.edges.get_cloned(slot.slots[0].to_u64()) else { return .None }
+        if as_id(lin) != owner { return .None }
+    }
+    .Some("${display_name(name)}.$member")
+}
+
+/// A sibling file's private companion is no candidate, so the checker reports it as if it did not
+/// exist. Say why it cannot be called. Each lookup is a recorded read, an absent name included, so
+/// adding, renaming or publishing the companion rechecks this member. The declaring file is not
+/// named: source layout never reaches K2.
+priv fn qt_hidden_misses<R: blood_core.Reads + FrontReads>(mut ctx: R, pkg: str, names: QtBindings, slots: Vec<u32>, move diags: Vec<blood.Diag>) -> Vec<blood.Diag> fails { blood_core.ReadFault } {
+    for i in 0..diags.len() {
+        let .Some(.Word { text: member }) = diags[i].args.get_cloned(0) else { continue }
+        if member == "" || member.contains(" ") { continue }
+        let .Some(owner) = qt_miss_owner(mut ctx, names, slots, diags[i])? else { continue }
+        let .Some(name) = qt_hidden_companion(mut ctx, pkg, owner, member, diags[i].code is .DotCall)? else { continue }
+        let detail = "`$name` is visible only in its declaring file: a companion reaches other files only when neither it nor its type is `priv`"
+        diags[i].code = blood.Code.PrivacyViolation
+        diags[i].args = [.Word { text: detail }]
+    }
+    diags
+}
+
 priv struct QtSeal { priv at: blood.Site, priv detail: str, priv target: Option<blood_core.DefName> }
 
 /// Attach each seal's home binding. Every row's binding is already read for the checker's names,

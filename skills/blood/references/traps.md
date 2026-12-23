@@ -218,7 +218,7 @@ Other ownership and clone traps:
   test files in the same package and namespace call `priv fn` directly by short name.
 - **Private associated methods from sibling files:** `priv fn Type.method(...)` is visible only in
   its own file — calling `Type.method(x)` (or `x.method()`) from a sibling file in the same
-  namespace fails (e.g. `no trait impl providing ...`). Use a free `priv fn helper(...)` instead;
+  namespace fails with `privacy_violation`. Use a free `priv fn helper(...)` instead;
   sibling files in the same package and namespace resolve free `priv fn` directly by short name.
 - **Huge single-function sequential blocks:** split dozens of independent sequential `{ ... }`
   blocks out of one giant `test` function into separate `test` functions to keep per-function

@@ -444,6 +444,63 @@ test "dx wiring: query_issue_contexts names a private nominal without its store 
     }
 }
 
+test "dx wiring: a sibling file's private companion is refused as hidden, never as missing" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let dir = std.os.temp_dir(sse_tmp(), "dx-private-companion")?
+        defer { std.os.remove_all(dir) ?? () }
+        let root = "$dir/repo"
+        let db = "$dir/db"
+        let id = dx_id()?
+        let head = "namespace demo;\npub struct Store { n: u64 }\npub enum Kind { A, B }\npub fn open() -> Store { Store { n: 1 } }\n"
+        let hidden = "priv fn Store.root(s: Store) -> u64 { s.n }\npriv fn Store.new(n: u64) -> Store { Store { n } }\npriv fn Kind.pick(n: u64) -> u64 { n }\npriv struct Row { n: u64 }\npub fn Row.read(r: Row) -> u64 { r.n }\n"
+        b2b_put(root, "package.blood", DX_APP_PKG)
+        b2b_put(root, "src/store.blood", "$head$hidden")
+
+        // One caller at a time: every spelling must reach the same sentence.
+        let cases: [(str, str); 6] = [
+            ("fn call(s: Store) -> u64 { s.root() }", "demo.Store.root")
+            ("fn call() -> u64 { let s = open(); s.root() }", "demo.Store.root")
+            ("fn call(s: Store) -> u64 { demo.Store.root(s) }", "demo.Store.root")
+            ("fn call() -> Store { Store.new(1) }", "demo.Store.new")
+            ("fn call() -> u64 { Kind.pick(1) }", "demo.Kind.pick")
+            // The method is public, but its type is not.
+            ("priv fn call(r: Row) -> u64 { r.read() }", "demo.Row.read")
+        ]
+        for (call, name) in cases {
+            b2b_put(root, "src/main.blood", "namespace demo;\n$call\n")
+            let out = dx_k2_run(db, root, .Tty, .Check { names: [] }, id.clone())?
+            assert out.code == 1u8
+            assert out.text.contains("privacy_violation: `$name` is visible only in its declaring file")
+            assert !out.text.contains("no method") && !out.text.contains("no trait impl")
+        }
+
+        // A name nobody declares is still missing, and so is a dot call no visibility could fix.
+        for (call, want) in [
+            ("fn call(s: Store) -> u64 { s.nope() }", "no method `.nope` on `demo.Store`")
+            ("fn call(s: Store) -> Store { s.new() }", "no method `.new` on `demo.Store`")
+            ("fn call() -> Store { Store.nope(1) }", "no trait impl providing `nope` for `demo.Store`")
+        ] {
+            b2b_put(root, "src/main.blood", "namespace demo;\n$call\n")
+            let out = dx_k2_run(db, root, .Tty, .Check { names: [] }, id.clone())?
+            assert out.code == 1u8 && out.text.contains(want) && !out.text.contains("privacy_violation")
+        }
+
+        // The refused caller never changes again: only the companion's own edits may move its answer.
+        b2b_put(root, "src/main.blood", "namespace demo;\nfn call(s: Store) -> u64 { s.root() }\n")
+        let edits: [(str, u8, str); 4] = [
+            ("", 1u8, "no method `.root` on `demo.Store`")
+            ("priv fn Store.root(s: Store) -> u64 { s.n }\n", 1u8, "`demo.Store.root` is visible only in its declaring file")
+            ("pub fn Store.root(s: Store) -> u64 { s.n }\n", 0u8, "")
+            ("priv fn Store.root(s: Store) -> u64 { s.n }\n", 1u8, "`demo.Store.root` is visible only in its declaring file")
+        ]
+        for (decl, code, want) in edits {
+            b2b_put(root, "src/store.blood", "$head$decl")
+            let out = dx_k2_run(db, root, .Tty, .Check { names: [] }, id.clone())?
+            assert out.code == code && out.text.contains(want)
+        }
+    }
+}
+
 test "dx wiring: escaped quotes around an interpolated call preserve both mismatch types" {
     provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
         let dir = std.os.temp_dir(sse_tmp(), "dx-interpolation")?

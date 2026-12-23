@@ -558,6 +558,8 @@ priv fn qt_types_check<R: blood_core.Reads + FrontReads>(mut ctx: R, member: QtH
     let subject = env.defs[member.row]
     let own_pkg_id = qt_pkg_id(member.meta, member.name.pkg)
     let id = member.id
+    // A refusal names a type by its slot path, and the checker consumes the table.
+    let slots = env.slot.clone()
     try {
         qt_privacy(member.name, names.own_path, member.meta, .Some(member.trust), qt_seals(blood.resolve.privacy_seals(draft.def, env), names.row_names))?
         qt_check_interpolators(mut ctx, id, mut draft)?
@@ -596,7 +598,8 @@ priv fn qt_types_check<R: blood_core.Reads + FrontReads>(mut ctx: R, member: QtH
                     }
                 }
             }
-            QtCheck.Refused(qt_rejected(mut ctx, w, names.home, move diags)?)
+            let explained = qt_hidden_misses(mut ctx, member.name.pkg, names, slots, move diags)?
+            QtCheck.Refused(qt_rejected(mut ctx, w, names.home, move explained)?)
         }
         blood.Unsupported { feature, site } => QtCheck.Refused(qt_unsupported(names.home, blood.Unsupported { feature, site }))
         fault => fail fault
