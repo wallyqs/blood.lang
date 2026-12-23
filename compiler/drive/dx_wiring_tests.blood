@@ -468,7 +468,7 @@ test "dx wiring: a sibling file's private companion is refused as hidden, never 
         ]
         for (call, name) in cases {
             b2b_put(root, "src/main.blood", "namespace demo;\n$call\n")
-            let out = dx_k2_run(db, root, .Tty, .Check { names: [] }, id.clone())?
+            let out = dx_k2_run(db, root, .Tty, .Check { names: [] }, id)?
             assert out.code == 1u8
             assert out.text.contains("privacy_violation: `$name` is visible only in its declaring file")
             assert !out.text.contains("no method") && !out.text.contains("no trait impl")
@@ -481,7 +481,7 @@ test "dx wiring: a sibling file's private companion is refused as hidden, never 
             ("fn call() -> Store { Store.nope(1) }", "no trait impl providing `nope` for `demo.Store`")
         ] {
             b2b_put(root, "src/main.blood", "namespace demo;\n$call\n")
-            let out = dx_k2_run(db, root, .Tty, .Check { names: [] }, id.clone())?
+            let out = dx_k2_run(db, root, .Tty, .Check { names: [] }, id)?
             assert out.code == 1u8 && out.text.contains(want) && !out.text.contains("privacy_violation")
         }
 
@@ -495,7 +495,7 @@ test "dx wiring: a sibling file's private companion is refused as hidden, never 
         ]
         for (decl, code, want) in edits {
             b2b_put(root, "src/store.blood", "$head$decl")
-            let out = dx_k2_run(db, root, .Tty, .Check { names: [] }, id.clone())?
+            let out = dx_k2_run(db, root, .Tty, .Check { names: [] }, id)?
             assert out.code == code && out.text.contains(want)
         }
     }
